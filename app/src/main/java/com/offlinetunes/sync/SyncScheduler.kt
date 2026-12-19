@@ -43,23 +43,29 @@ class SyncScheduler @Inject constructor(
         wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 
-    private fun oneTime(playlistId: String?): OneTimeWorkRequest =
+    private fun oneTime(playlistId: String?, restoreDeleted: Boolean = false): OneTimeWorkRequest =
         OneTimeWorkRequestBuilder<PlaylistSyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .apply {
-                if (playlistId != null) setInputData(workDataOf(PlaylistSyncWorker.KEY_PLAYLIST to playlistId))
-            }
+            .setInputData(
+                Data.Builder()
+                    .apply { if (playlistId != null) putString(PlaylistSyncWorker.KEY_PLAYLIST, playlistId) }
+                    .putBoolean(PlaylistSyncWorker.KEY_RESTORE, restoreDeleted)
+                    .build()
+            )
             .build()
 
     /**
      * "Sync Now". REPLACE (not append): if an older run is stuck, it is cancelled (its yt-dlp process
      * is killed) and a fresh one starts, so refreshing always works.
      */
-    fun syncNow(playlistId: String? = null) {
+    fun syncNow(playlistId: String? = null, restoreDeleted: Boolean = false) {
         wm.cancelUniqueWork(CONT)
-        wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, oneTime(playlistId))
+        // A running background (periodic) sync holds the sync lock; stop it so this manual sync starts at once.
+        wm.cancelUniqueWork(PERIODIC)
+        schedulePeriodic()
+        wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, oneTime(playlistId, restoreDeleted))
     }
 
     /** Used by the worker itself when its time budget runs out: keep going in a new job. */

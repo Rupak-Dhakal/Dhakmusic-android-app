@@ -9,6 +9,18 @@ Offline YouTube-playlist music player + your own local files, with a proper queu
 
 If the build fails, open the failed step, copy the red error lines and send them to Claude.
 
+## What's new in 2.3
+- Settings -> YouTube sign-in: import a cookies.txt so age-restricted / sign-in-only songs can download.
+
+## What's new in 2.1 (bug fixes)
+- Songs that work in YouTube Music but showed "unavailable": the app now really tries them (YouTube Music address + other player clients) and shows the exact reason on the song if it still fails.
+- Songs download strictly in order; a network blip retries the same song up to 3 times instead of skipping it.
+- Sync Now no longer silently does nothing when another sync is still running.
+- Deleted songs (including unavailable ones) stay deleted on automatic syncs. A manual sync asks: bring them back or keep deleted.
+- Playlist screen: "Remove N unavailable" button.
+- Sync notification no longer overwrites the music-player notification (they shared notification id 1001).
+- Database upgraded v2 -> v3 automatically.
+
 ## What's new in 2.0
 - Renamed to **Dhakmusic**, new launcher icon + in-app logo.
 - **Queue screen** (Now Playing -> queue icon): tap to jump, move up/down, remove, play next, shuffle up-next, clear, **save queue as playlist**.

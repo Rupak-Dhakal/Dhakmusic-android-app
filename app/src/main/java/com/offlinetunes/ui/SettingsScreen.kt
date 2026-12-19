@@ -2,11 +2,15 @@
 
 package com.offlinetunes.ui
 
+import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +33,10 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
     val updating by vm.updating.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val storage by vm.storageBytes.collectAsStateWithLifecycle()
+    val cookiesAt by vm.cookiesImportedAt.collectAsStateWithLifecycle()
+    val pickCookies = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importCookies(uri)
+    }
 
     Scaffold(contentWindowInsets = noInsets, topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -40,7 +48,7 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
                 )
                 Column(Modifier.padding(start = 16.dp)) {
                     Text("Dhakmusic", style = MaterialTheme.typography.titleLarge)
-                    Text("Your music, offline. Version 2.0", style = MaterialTheme.typography.bodySmall)
+                    Text("Your music, offline. Version 2.3", style = MaterialTheme.typography.bodySmall)
                 }
             }
 
@@ -81,6 +89,34 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
                 }
                 Text("If downloads suddenly start failing, update first.", style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp))
+            }
+
+            Section("YouTube sign-in (cookies)")
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                val at = cookiesAt
+                if (at == null) {
+                    Text("Not set. Only needed for songs that fail with \"sign in\" or \"age\" errors.", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text("Imported " + DateUtils.getRelativeTimeSpanString(at), style = MaterialTheme.typography.bodyMedium)
+                    if (System.currentTimeMillis() - at > 30L * 24 * 3600_000)
+                        Text("Over a month old: it may have expired. If sign-in errors come back, import a fresh file.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { pickCookies.launch(arrayOf("*/*")) }) {
+                        Icon(Icons.Default.Key, null); Spacer(Modifier.width(8.dp))
+                        Text(if (at == null) "Import cookies.txt" else "Replace cookies")
+                    }
+                    if (at != null) OutlinedButton(onClick = vm::removeCookies) { Text("Remove") }
+                }
+                Text(
+                    "How: on a computer, open a private/incognito window, sign in to YouTube, open youtube.com/robots.txt, " +
+                        "export with a \"cookies.txt\" extension (e.g. Get cookies.txt LOCALLY), then close the window. " +
+                        "Send the file to this phone and pick it here. It stays on this phone, but it gives access to your " +
+                        "Google account, so never share it.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)
+                )
             }
 
             Section("Storage")

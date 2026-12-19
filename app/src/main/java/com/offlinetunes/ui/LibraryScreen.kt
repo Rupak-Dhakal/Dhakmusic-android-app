@@ -25,6 +25,8 @@ fun LibraryScreen(onOpen: (String) -> Unit, vm: LibraryViewModel = hiltViewModel
     val progress by vm.progress.collectAsStateWithLifecycle()
     val adding by vm.adding.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val deletedCount by vm.deletedCount.collectAsStateWithLifecycle()
+    var askSync by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var toRemove by remember { mutableStateOf<PlaylistEntity?>(null) }
 
@@ -33,7 +35,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, vm: LibraryViewModel = hiltViewModel
         topBar = {
             TopAppBar(
                 title = { Text("YouTube playlists") },
-                actions = { IconButton(onClick = vm::syncNow) { Icon(Icons.Default.Sync, "Sync now") } }
+                actions = { IconButton(onClick = { if (deletedCount > 0) askSync = true else vm.syncNow() }) { Icon(Icons.Default.Sync, "Sync now") } }
             )
         },
         floatingActionButton = {
@@ -99,6 +101,8 @@ fun LibraryScreen(onOpen: (String) -> Unit, vm: LibraryViewModel = hiltViewModel
             }
         }
     }
+
+    if (askSync) SyncChoiceDialog(deletedCount, { askSync = false }) { vm.syncNow(it) }
 
     if (showAdd) {
         var url by remember { mutableStateOf("") }

@@ -27,6 +27,10 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val playingId by vm.playingId.collectAsStateWithLifecycle()
     val downloaded = tracks.count { it.status == DownloadStatus.DOWNLOADED }
+    val unavailable = tracks.count { it.status == DownloadStatus.UNAVAILABLE }
+    val deletedCount by vm.deletedCount.collectAsStateWithLifecycle()
+    val errors by vm.errors.collectAsStateWithLifecycle()
+    var askSync by remember { mutableStateOf(false) }
 
     Scaffold(
         contentWindowInsets = noInsets,
@@ -34,7 +38,7 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
             TopAppBar(
                 title = { Text(playlist?.title ?: "Playlist", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                actions = { IconButton(onClick = vm::syncNow) { Icon(Icons.Default.Sync, "Sync this playlist") } }
+                actions = { IconButton(onClick = { if (deletedCount > 0) askSync = true else vm.syncNow() }) { Icon(Icons.Default.Sync, "Sync this playlist") } }
             )
         }
     ) { pad ->
@@ -42,6 +46,12 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
             item {
                 Column(Modifier.padding(16.dp)) {
                     Text("$downloaded of ${tracks.size} downloaded", style = MaterialTheme.typography.bodyMedium)
+                    if (unavailable > 0) {
+                        TextButton(onClick = vm::removeUnavailable) {
+                            Icon(Icons.Default.Delete, null); Spacer(Modifier.width(6.dp))
+                            Text("Remove $unavailable unavailable (deleted/private on YouTube)")
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = { vm.playAll(false) }, enabled = downloaded > 0) {
@@ -67,9 +77,16 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
                         )
                     },
                     supportingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusBadge(t.status)
-                            if (t.durationMs > 0) Text(fmtDuration(t.durationMs), style = MaterialTheme.typography.bodySmall)
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StatusBadge(t.status)
+                                if (t.durationMs > 0) Text(fmtDuration(t.durationMs), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (t.status == DownloadStatus.UNAVAILABLE || t.status == DownloadStatus.FAILED)
+                                errors[t.id]?.let {
+                                    Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
                         }
                     },
                     trailingContent = {
@@ -86,4 +103,5 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
             }
         }
     }
+    if (askSync) SyncChoiceDialog(deletedCount, { askSync = false }) { vm.syncNow(it) }
 }

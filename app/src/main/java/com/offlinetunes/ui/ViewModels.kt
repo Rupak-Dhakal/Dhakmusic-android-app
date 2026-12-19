@@ -57,9 +57,12 @@ class LibraryViewModel @Inject constructor(
     playlistDao: PlaylistDao,
     private val trackDao: TrackDao,
     private val player: PlayerConnection,
-    private val scheduler: SyncScheduler
+    private val scheduler: SyncScheduler,
+    deletedDao: DeletedTrackDao
 ) : ViewModel() {
     val playlists = playlistDao.observeAll().state(viewModelScope, emptyList())
+    /** How many songs you deleted (a manual sync can offer to bring them back). */
+    val deletedCount = deletedDao.observeCount().state(viewModelScope, 0)
 
     private suspend fun playableOf(id: String): List<PlayableItem> =
         trackDao.getByPlaylist(id).sortedBy { it.position }.mapNotNull { it.toPlayableOrNull() }
@@ -83,7 +86,7 @@ class LibraryViewModel @Inject constructor(
         }
     }
     fun remove(id: String, deleteFiles: Boolean) { viewModelScope.launch { repo.removePlaylist(id, deleteFiles) } }
-    fun syncNow() = scheduler.syncNow()
+    fun syncNow(restoreDeleted: Boolean = false) = scheduler.syncNow(null, restoreDeleted)
     fun clearError() { error.value = null }
 }
 
@@ -94,9 +97,16 @@ class PlaylistViewModel @Inject constructor(
     playlistDao: PlaylistDao,
     private val player: PlayerConnection,
     private val scheduler: SyncScheduler,
-    private val engine: YtDlpEngine
+    private val repo: SyncRepository,
+    deletedDao: DeletedTrackDao,
+    jobDao: DownloadJobDao
 ) : ViewModel() {
     private val playlistId: String = checkNotNull(savedState["id"])
+    /** trackId -> why the last download attempt failed / was "unavailable". */
+    val errors = jobDao.observeAll()
+        .map { jobs -> jobs.asReversed().filter { it.playlistId == playlistId && it.state == JobState.FAILED && it.error != null }.associate { it.trackId to it.error!! } }
+        .state(viewModelScope, emptyMap())
+    val deletedCount = deletedDao.observeCountOf(playlistId).state(viewModelScope, 0)
     val playlist = playlistDao.observeAll().map { l -> l.firstOrNull { it.id == playlistId } }.state(viewModelScope, null)
     val tracks = trackDao.observeByPlaylist(playlistId).state(viewModelScope, emptyList())
     val playingId = player.state.map { it.mediaId }.state(viewModelScope, null)
@@ -107,18 +117,20 @@ class PlaylistViewModel @Inject constructor(
     fun playAll(shuffle: Boolean) = player.playAll(playable(), null, shuffle)
     fun playNextAll() = player.playNext(playable())
     fun addAllToQueue() = player.addToQueue(playable())
-    fun syncNow() = scheduler.syncNow(playlistId)
+    fun syncNow(restoreDeleted: Boolean = false) = scheduler.syncNow(playlistId, restoreDeleted)
     fun retry(t: TrackEntity) {
         viewModelScope.launch {
             trackDao.setStatus(t.id, playlistId, DownloadStatus.PENDING)
             scheduler.syncNow(playlistId)
         }
     }
-    /** Removes the file and entry. It comes back on the next sync if it's still in the YouTube playlist. */
-    fun delete(t: TrackEntity) {
+    /** Removes the file and entry for good. Automatic syncs never bring it back; a manual sync only if you choose. */
+    fun delete(t: TrackEntity) { viewModelScope.launch { repo.deleteTracks(playlistId, listOf(t)) } }
+
+    /** Removes every song YouTube says is unavailable (deleted/private/blocked), and keeps them removed. */
+    fun removeUnavailable() {
         viewModelScope.launch {
-            trackDao.delete(t.id, playlistId)
-            if (trackDao.getById(t.id) == null) t.localUri?.let { engine.deleteFile(it) }
+            repo.deleteTracks(playlistId, tracks.value.filter { it.status == DownloadStatus.UNAVAILABLE })
         }
     }
 }
@@ -128,8 +140,10 @@ class DownloadsViewModel @Inject constructor(
     private val trackDao: TrackDao,
     jobDao: DownloadJobDao,
     repo: SyncRepository,
-    private val scheduler: SyncScheduler
+    private val scheduler: SyncScheduler,
+    deletedDao: DeletedTrackDao
 ) : ViewModel() {
+    val deletedCount = deletedDao.observeCount().state(viewModelScope, 0)
     val progress: StateFlow<SyncProgress?> = repo.progress
     /** trackId -> latest error text, so you can see WHY something failed. */
     val errors = jobDao.observeAll()
@@ -138,13 +152,14 @@ class DownloadsViewModel @Inject constructor(
     val queue = trackDao.observeAll()
         .map { l -> l.filter { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.FAILED } }
         .state(viewModelScope, emptyList())
-    fun syncNow() = scheduler.syncNow()
+    fun syncNow(restoreDeleted: Boolean = false) = scheduler.syncNow(null, restoreDeleted)
     fun cancel() = scheduler.cancelSync()
     fun retryFailed() { viewModelScope.launch { trackDao.resetFailed(); scheduler.syncNow() } }
 }
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val ctx: android.content.Context,
     private val settingsRepo: SettingsRepository,
     private val engine: YtDlpEngine,
     private val trackDao: TrackDao,
@@ -156,6 +171,19 @@ class SettingsViewModel @Inject constructor(
     val updating = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
     val storageBytes = MutableStateFlow(0L)
+    val cookiesImportedAt: StateFlow<Long?> = engine.cookiesImportedAt
+
+    fun importCookies(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = try {
+                ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            } catch (e: Exception) { null }
+            message.value = if (text == null) "Could not read that file."
+            else engine.importCookies(text)
+                ?: "Cookies imported. Press Sync now: songs that said unavailable / sign in will be tried again."
+        }
+    }
+    fun removeCookies() { engine.removeCookies(); message.value = "Cookies removed." }
 
     init {
         viewModelScope.launch {

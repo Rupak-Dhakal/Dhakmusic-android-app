@@ -12,7 +12,8 @@ import java.util.UUID
 
 object SyncNotifications {
     private const val CHANNEL = "sync"
-    private const val ID = 1001
+    /** Media3's player notification uses id 1001; sharing it made the two notifications overwrite each other. */
+    private const val ID = 7421
 
     fun build(ctx: Context, workId: UUID, text: String, percent: Int, indeterminate: Boolean): ForegroundInfo {
         val nm = ctx.getSystemService(NotificationManager::class.java)

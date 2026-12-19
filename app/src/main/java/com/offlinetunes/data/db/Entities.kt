@@ -43,6 +43,14 @@ data class DownloadJobEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+/** A song the user deleted. Automatic syncs never bring it back; a manual sync may (user's choice). */
+@Entity(tableName = "deleted_tracks", primaryKeys = ["trackId", "playlistId"])
+data class DeletedTrackEntity(
+    val trackId: String,
+    val playlistId: String,
+    val deletedAt: Long = System.currentTimeMillis()
+)
+
 /** A song the user added from their own storage (file picker or folder). */
 @Entity(tableName = "local_tracks")
 data class LocalTrackEntity(

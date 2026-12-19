@@ -45,6 +45,22 @@ interface TrackDao {
 }
 
 @Dao
+interface DeletedTrackDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(d: DeletedTrackEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAll(d: List<DeletedTrackEntity>)
+    @Query("SELECT trackId FROM deleted_tracks WHERE playlistId = :playlistId")
+    suspend fun idsOf(playlistId: String): List<String>
+    @Query("SELECT COUNT(*) FROM deleted_tracks")
+    fun observeCount(): Flow<Int>
+    @Query("SELECT COUNT(*) FROM deleted_tracks WHERE playlistId = :playlistId")
+    fun observeCountOf(playlistId: String): Flow<Int>
+    @Query("DELETE FROM deleted_tracks WHERE playlistId = :playlistId")
+    suspend fun clearPlaylist(playlistId: String)
+    @Query("DELETE FROM deleted_tracks")
+    suspend fun clearAll()
+}
+
+@Dao
 interface DownloadJobDao {
     @Query("SELECT * FROM download_jobs ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<DownloadJobEntity>>

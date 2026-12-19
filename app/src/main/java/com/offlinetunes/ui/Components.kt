@@ -137,3 +137,25 @@ fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () ->
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+/**
+ * Shown on a MANUAL sync when you have deleted songs: bring them back, or keep them deleted.
+ * (Automatic background syncs never bring deleted songs back.)
+ */
+@Composable
+fun SyncChoiceDialog(deletedCount: Int, onDismiss: () -> Unit, onSync: (restoreDeleted: Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sync now") },
+        text = {
+            Text("You deleted $deletedCount song${if (deletedCount == 1) "" else "s"}. Bring ${if (deletedCount == 1) "it" else "them"} back if still in the YouTube playlist?")
+        },
+        confirmButton = { TextButton(onClick = { onSync(true); onDismiss() }) { Text("Bring them back") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = { onSync(false); onDismiss() }) { Text("Keep deleted") }
+            }
+        }
+    )
+}

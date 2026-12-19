@@ -23,6 +23,8 @@ fun DownloadsScreen(vm: DownloadsViewModel = hiltViewModel()) {
     val progress by vm.progress.collectAsStateWithLifecycle()
     val failed = queue.count { it.status == DownloadStatus.FAILED }
     val errors by vm.errors.collectAsStateWithLifecycle()
+    val deletedCount by vm.deletedCount.collectAsStateWithLifecycle()
+    var askSync by remember { mutableStateOf(false) }
 
     Scaffold(
         contentWindowInsets = noInsets,
@@ -30,7 +32,7 @@ fun DownloadsScreen(vm: DownloadsViewModel = hiltViewModel()) {
             TopAppBar(
                 title = { Text("Downloads") },
                 actions = {
-                    IconButton(onClick = vm::syncNow) { Icon(Icons.Default.Sync, "Start sync") }
+                    IconButton(onClick = { if (deletedCount > 0) askSync = true else vm.syncNow() }) { Icon(Icons.Default.Sync, "Start sync") }
                     IconButton(onClick = vm::cancel) { Icon(Icons.Default.Cancel, "Cancel sync") }
                 }
             )
@@ -81,4 +83,5 @@ fun DownloadsScreen(vm: DownloadsViewModel = hiltViewModel()) {
             }
         }
     }
+    if (askSync) SyncChoiceDialog(deletedCount, { askSync = false }) { vm.syncNow(it) }
 }

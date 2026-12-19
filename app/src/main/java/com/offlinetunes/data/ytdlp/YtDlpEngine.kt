@@ -43,7 +43,10 @@ sealed class DownloadResult {
     data class Failed(val message: String) : DownloadResult()                // other yt-dlp error
 }
 
-private data class Attempt(val format: String, val extractAudio: Boolean)
+private data class Attempt(
+    val format: String, val extractAudio: Boolean,
+    val host: String = "www.youtube.com", val clients: String? = null
+)
 
 @Singleton
 class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Context) {
@@ -67,6 +70,46 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
             }
         }
         ready
+    }
+
+    // ---------- Cookies (sign-in for age-restricted / sign-in-only songs) ----------
+
+    private val cookiesFile get() = File(app.filesDir, "cookies.txt")
+    /** When the cookies were imported (epoch ms), or null if none. */
+    val cookiesImportedAt = MutableStateFlow<Long?>(
+        prefs.getLong("cookiesAt", 0).takeIf { it > 0 && File(app.filesDir, "cookies.txt").exists() }
+    )
+
+    /** Validates and saves a Netscape-format cookies.txt. Returns an error message, or null on success. */
+    fun importCookies(raw: String): String? {
+        if (raw.length > 3_000_000) return "That file is too big to be a cookies file."
+        val lines = raw.replace("\r\n", "\n").replace('\r', '\n').lines()
+        val cookieLines = lines.filter { l ->
+            val parts = l.removePrefix("#HttpOnly_").split('\t')
+            parts.size >= 7 && !l.startsWith("#") || (l.startsWith("#HttpOnly_") && parts.size >= 7)
+        }
+        if (cookieLines.isEmpty()) return "This isn't a cookies.txt file (expected the Netscape format)."
+        if (cookieLines.none { it.contains("youtube.com") }) return "No YouTube cookies in this file. Sign in to YouTube, then export again."
+        val body = (listOf("# Netscape HTTP Cookie File") + lines.filter { !it.startsWith("# Netscape") && !it.startsWith("# HTTP Cookie File") })
+            .joinToString("\n")
+        return try {
+            cookiesFile.writeText(body)
+            val now = System.currentTimeMillis()
+            prefs.edit().putLong("cookiesAt", now).apply()
+            cookiesImportedAt.value = now
+            null
+        } catch (e: Exception) { "Could not save cookies: ${e.message}" }
+    }
+
+    fun removeCookies() {
+        runCatching { cookiesFile.delete() }
+        prefs.edit().remove("cookiesAt").apply()
+        cookiesImportedAt.value = null
+    }
+
+    private fun YoutubeDLRequest.withCookies() {
+        val f = cookiesFile
+        if (f.exists() && f.length() > 0) addOption("--cookies", f.absolutePath)
     }
 
     // ---------- Updating ----------
@@ -147,6 +190,7 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
                 addOption("--no-warnings")
                 addOption("--socket-timeout", "30")
                 addOption("--retries", "3")
+                withCookies()
             }
             try {
                 YoutubeDL.getInstance().execute(req, pid, null).out
@@ -167,7 +211,9 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
     private fun parse(json: String): RemotePlaylist {
         val root = JSONObject(json)
         val entries = root.optJSONArray("entries") ?: throw IllegalStateException("not a playlist URL")
-        val bad = setOf("private", "needs_auth", "subscriber_only", "premium_only")
+        // Only skip what is certainly gone. "needs_auth"/"premium_only" in a LISTING often still downloads
+        // (it works in the YouTube Music app because you're signed in), so those get a real attempt.
+        val bad = setOf("private")
         val items = ArrayList<RemoteItem>()
         for (i in 0 until entries.length()) {
             val e = entries.optJSONObject(i) ?: continue
@@ -220,7 +266,13 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
 
         // 1) your preferred format; 2) fallback: whatever YouTube offers, converted to m4a by FFmpeg.
         //    (Without a JS runtime YouTube often hides audio-only formats -> "Requested format is not available".)
-        val attempts = listOf(Attempt(q.format, false), Attempt("bestaudio/best", true))
+        //    3) the YouTube Music address (some songs only resolve there); 4) other YouTube player clients.
+        val attempts = listOf(
+            Attempt(q.format, false),
+            Attempt("bestaudio/best", true),
+            Attempt("bestaudio/best", true, host = "music.youtube.com"),
+            Attempt("bestaudio/best", true, clients = "default,tv,web_safari,android_vr")
+        )
         var last: DownloadResult = DownloadResult.Failed("no attempt made")
         for (a in attempts) {
             val pid = "dl-$id-${System.nanoTime()}"        // unique, so a stuck earlier process can't block us
@@ -229,8 +281,8 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
                 onTimeout = { DownloadResult.Retry(Kind.NETWORK, "Stalled: no progress for 3 minutes") }
             ) { touch -> runDownload(pid, id, a, dir, onProgress, touch) }
             when (r) {
-                is DownloadResult.Failed -> last = r      // try the next fallback
-                else -> return r
+                is DownloadResult.Failed, is DownloadResult.Unavailable -> last = r   // try the next fallback
+                else -> return r                                                      // Success / Retry
             }
         }
         return last
@@ -239,8 +291,9 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
     private fun runDownload(
         pid: String, id: String, a: Attempt, dir: File, onProgress: (Int) -> Unit, touch: () -> Unit
     ): DownloadResult {
-        val req = YoutubeDLRequest("https://www.youtube.com/watch?v=$id").apply {
+        val req = YoutubeDLRequest("https://${a.host}/watch?v=$id").apply {
             addOption("-f", a.format)
+            a.clients?.let { addOption("--extractor-args", "youtube:player_client=$it") }
             if (a.extractAudio) {
                 addOption("-x")
                 addOption("--audio-format", "m4a")
@@ -255,6 +308,7 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
             addOption("--retries", "5")
             addOption("--fragment-retries", "5")
             addOption("--socket-timeout", "30")
+            withCookies()
         }
         return try {
             YoutubeDL.getInstance().execute(req, pid, { p, _, _ ->
