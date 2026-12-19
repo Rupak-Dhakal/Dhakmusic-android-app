@@ -1,5 +1,5 @@
 # Dhakmusic
-This app is basically youtube music premium without paying . sorry it is more it also has the feature for local files/folders . install it and there is no need for any other app.
+This app is basically youtube music premium without paying . sorry, it is more, it also has the feature for local files/folders . install it and there is no need for any other music app.
 # features:
 1. youtube music offline play at best quality
 2. background play
@@ -18,3 +18,4 @@ the reason behind this app is simple . i bought a new phone , it had the premium
 # who am I 
 i am Rupak Dhakal . i am a 17 yr old B.sc. physics student from Morang,Nepal . if you want to contact, email me at **1rupak1dhakal@gmail.com** . 
 **If this app saved your money or time you can help me (email me i'll give the details )**
+# if you have any suggestions with this project i'd be glad to have those so please consider sharing . 
