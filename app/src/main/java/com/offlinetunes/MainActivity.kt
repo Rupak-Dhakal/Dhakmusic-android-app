@@ -11,7 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.offlinetunes.playback.PlayerConnection
 import com.offlinetunes.ui.AppRoot
-import com.offlinetunes.ui.OfflineTunesTheme
+import com.offlinetunes.ui.DhakmusicTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -33,6 +33,6 @@ class MainActivity : ComponentActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
 
-        setContent { OfflineTunesTheme { AppRoot() } }
+        setContent { DhakmusicTheme { AppRoot() } }
     }
 }

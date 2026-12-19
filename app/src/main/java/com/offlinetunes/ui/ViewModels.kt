@@ -11,7 +11,10 @@ import com.offlinetunes.data.SyncProgress
 import com.offlinetunes.data.SyncRepository
 import com.offlinetunes.data.db.*
 import com.offlinetunes.data.ytdlp.YtDlpEngine
+import com.offlinetunes.data.Messenger
+import com.offlinetunes.playback.PlayableItem
 import com.offlinetunes.playback.PlayerConnection
+import com.offlinetunes.playback.toPlayableOrNull
 import com.offlinetunes.sync.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -21,28 +24,48 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
-private fun <T> Flow<T>.state(scope: kotlinx.coroutines.CoroutineScope, initial: T) =
+internal fun <T> Flow<T>.state(scope: kotlinx.coroutines.CoroutineScope, initial: T) =
     stateIn(scope, SharingStarted.WhileSubscribed(5000), initial)
 
 @HiltViewModel
-class PlayerViewModel @Inject constructor(private val player: PlayerConnection) : ViewModel() {
+class PlayerViewModel @Inject constructor(
+    private val player: PlayerConnection,
+    messenger: Messenger
+) : ViewModel() {
     val ui = player.state
+    val queue = player.queue
+    val messages = messenger.flow
     fun toggle() = player.togglePlay()
     fun next() = player.next()
     fun previous() = player.previous()
     fun seekTo(ms: Long) = player.seekTo(ms)
     fun setSpeed(s: Float) = player.setSpeed(s)
-    fun toggleShuffle() = player.toggleShuffle()
     fun cycleRepeat() = player.cycleRepeat()
+    // queue
+    fun jumpTo(i: Int) = player.jumpTo(i)
+    fun removeAt(i: Int) = player.removeAt(i)
+    fun move(from: Int, to: Int) = player.move(from, to)
+    fun moveToPlayNext(i: Int) = player.moveToPlayNext(i)
+    fun shuffleQueue() = player.shuffleUpcoming()
+    fun clearQueue() = player.clearQueue()
+    fun snapshotQueue(): List<PlayableItem> = player.snapshotQueue()
 }
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val repo: SyncRepository,
     playlistDao: PlaylistDao,
+    private val trackDao: TrackDao,
+    private val player: PlayerConnection,
     private val scheduler: SyncScheduler
 ) : ViewModel() {
     val playlists = playlistDao.observeAll().state(viewModelScope, emptyList())
+
+    private suspend fun playableOf(id: String): List<PlayableItem> =
+        trackDao.getByPlaylist(id).sortedBy { it.position }.mapNotNull { it.toPlayableOrNull() }
+    fun play(id: String, shuffle: Boolean) { viewModelScope.launch { player.playAll(playableOf(id), null, shuffle) } }
+    fun playNext(id: String) { viewModelScope.launch { player.playNext(playableOf(id)) } }
+    fun addToQueue(id: String) { viewModelScope.launch { player.addToQueue(playableOf(id)) } }
     val progress: StateFlow<SyncProgress?> = repo.progress
     val adding = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
@@ -78,10 +101,12 @@ class PlaylistViewModel @Inject constructor(
     val tracks = trackDao.observeByPlaylist(playlistId).state(viewModelScope, emptyList())
     val playingId = player.state.map { it.mediaId }.state(viewModelScope, null)
 
-    private fun playable() = tracks.value.filter { it.status == DownloadStatus.DOWNLOADED && it.localUri != null }
+    private fun playable(): List<PlayableItem> = tracks.value.mapNotNull { it.toPlayableOrNull() }
 
-    fun play(t: TrackEntity) = player.play(playable(), t, false)
-    fun playAll(shuffle: Boolean) = player.play(playable(), null, shuffle)
+    fun play(t: TrackEntity) = player.playAll(playable(), t.id, false)
+    fun playAll(shuffle: Boolean) = player.playAll(playable(), null, shuffle)
+    fun playNextAll() = player.playNext(playable())
+    fun addAllToQueue() = player.addToQueue(playable())
     fun syncNow() = scheduler.syncNow(playlistId)
     fun retry(t: TrackEntity) {
         viewModelScope.launch {

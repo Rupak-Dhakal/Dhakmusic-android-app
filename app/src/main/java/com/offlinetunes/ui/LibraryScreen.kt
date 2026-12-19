@@ -32,7 +32,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, vm: LibraryViewModel = hiltViewModel
         contentWindowInsets = noInsets,
         topBar = {
             TopAppBar(
-                title = { Text("Library") },
+                title = { Text("YouTube playlists") },
                 actions = { IconButton(onClick = vm::syncNow) { Icon(Icons.Default.Sync, "Sync now") } }
             )
         },
@@ -77,7 +77,22 @@ fun LibraryScreen(onOpen: (String) -> Unit, vm: LibraryViewModel = hiltViewModel
                             Text("${p.trackCount} tracks • $synced")
                         },
                         trailingContent = {
-                            IconButton(onClick = { toRemove = p }) { Icon(Icons.Default.Delete, "Remove") }
+                            var menu by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Options") }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Play") }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                                        onClick = { menu = false; vm.play(p.id, false) })
+                                    DropdownMenuItem(text = { Text("Shuffle") }, leadingIcon = { Icon(Icons.Default.Shuffle, null) },
+                                        onClick = { menu = false; vm.play(p.id, true) })
+                                    DropdownMenuItem(text = { Text("Play next") }, leadingIcon = { Icon(Icons.Default.QueuePlayNext, null) },
+                                        onClick = { menu = false; vm.playNext(p.id) })
+                                    DropdownMenuItem(text = { Text("Add to queue") }, leadingIcon = { Icon(Icons.Default.QueueMusic, null) },
+                                        onClick = { menu = false; vm.addToQueue(p.id) })
+                                    DropdownMenuItem(text = { Text("Remove playlist") }, leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                        onClick = { menu = false; toRemove = p })
+                                }
+                            }
                         }
                     )
                 }

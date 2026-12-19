@@ -3,6 +3,7 @@ package com.offlinetunes.di
 import android.content.Context
 import androidx.room.Room
 import com.offlinetunes.data.db.AppDatabase
+import com.offlinetunes.data.db.MIGRATION_1_2
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -15,9 +16,13 @@ import javax.inject.Singleton
 object AppModule {
     @Provides @Singleton
     fun db(@ApplicationContext ctx: Context): AppDatabase =
-        Room.databaseBuilder(ctx, AppDatabase::class.java, "offlinetunes.db").build()
+        Room.databaseBuilder(ctx, AppDatabase::class.java, "offlinetunes.db")
+            .addMigrations(MIGRATION_1_2)
+            .build()
 
     @Provides fun playlistDao(db: AppDatabase) = db.playlistDao()
     @Provides fun trackDao(db: AppDatabase) = db.trackDao()
     @Provides fun jobDao(db: AppDatabase) = db.downloadJobDao()
+    @Provides fun localDao(db: AppDatabase) = db.localDao()
+    @Provides fun userPlaylistDao(db: AppDatabase) = db.userPlaylistDao()
 }

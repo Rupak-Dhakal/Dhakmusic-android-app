@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.offlinetunes.data.db.DownloadStatus
+import com.offlinetunes.playback.toPlayableOrNull
 
 @Composable
 fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) {
@@ -42,13 +43,15 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
                 Column(Modifier.padding(16.dp)) {
                     Text("$downloaded of ${tracks.size} downloaded", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = { vm.playAll(false) }, enabled = downloaded > 0) {
                             Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Play all")
                         }
                         OutlinedButton(onClick = { vm.playAll(true) }, enabled = downloaded > 0) {
                             Icon(Icons.Default.Shuffle, null); Spacer(Modifier.width(4.dp)); Text("Shuffle")
                         }
+                        IconButton(onClick = vm::playNextAll, enabled = downloaded > 0) { Icon(Icons.Default.QueuePlayNext, "Play next") }
+                        IconButton(onClick = vm::addAllToQueue, enabled = downloaded > 0) { Icon(Icons.Default.QueueMusic, "Add all to queue") }
                     }
                 }
             }
@@ -70,11 +73,14 @@ fun PlaylistScreen(onBack: () -> Unit, vm: PlaylistViewModel = hiltViewModel()) 
                         }
                     },
                     trailingContent = {
-                        Row {
-                            if (t.status == DownloadStatus.FAILED || t.status == DownloadStatus.UNAVAILABLE)
-                                IconButton(onClick = { vm.retry(t) }) { Icon(Icons.Default.Refresh, "Retry") }
-                            IconButton(onClick = { vm.delete(t) }) { Icon(Icons.Default.Delete, "Delete") }
-                        }
+                        TrackMenu(
+                            item = t.toPlayableOrNull(),
+                            extras = buildList {
+                                if (t.status == DownloadStatus.FAILED || t.status == DownloadStatus.UNAVAILABLE)
+                                    add(MenuAction("Retry download", Icons.Default.Refresh) { vm.retry(t) })
+                                add(MenuAction("Delete", Icons.Default.Delete) { vm.delete(t) })
+                            }
+                        )
                     }
                 )
             }

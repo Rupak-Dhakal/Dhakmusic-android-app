@@ -1,6 +1,7 @@
 package com.offlinetunes.data.db
 
 import androidx.room.*
+import androidx.room.Embedded
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -53,4 +54,63 @@ interface DownloadJobDao {
     suspend fun clearFinished()
     @Query("DELETE FROM download_jobs WHERE updatedAt < :before")
     suspend fun pruneBefore(before: Long)
+}
+
+@Dao
+interface LocalDao {
+    @Query("SELECT * FROM local_tracks ORDER BY title COLLATE NOCASE")
+    fun observeTracks(): Flow<List<LocalTrackEntity>>
+    @Query("SELECT * FROM local_sources ORDER BY name COLLATE NOCASE")
+    fun observeSources(): Flow<List<LocalSourceEntity>>
+    @Query("SELECT uri FROM local_tracks WHERE sourceUri = :source")
+    suspend fun urisOf(source: String): List<String>
+    @Upsert suspend fun upsertTracks(tracks: List<LocalTrackEntity>)
+    @Upsert suspend fun upsertSource(source: LocalSourceEntity)
+    @Query("DELETE FROM local_tracks WHERE uri IN (:uris)")
+    suspend fun deleteTracks(uris: List<String>)
+    @Query("DELETE FROM local_tracks WHERE sourceUri = :source")
+    suspend fun deleteBySource(source: String)
+    @Query("DELETE FROM local_sources WHERE treeUri = :treeUri")
+    suspend fun deleteSource(treeUri: String)
+    @Query("SELECT * FROM local_sources")
+    suspend fun getSources(): List<LocalSourceEntity>
+}
+
+data class UserPlaylistWithCount(
+    @Embedded val playlist: UserPlaylistEntity,
+    val itemCount: Int,
+    val cover: String?
+)
+
+@Dao
+interface UserPlaylistDao {
+    @Query(
+        "SELECT p.*, " +
+        "(SELECT COUNT(*) FROM user_playlist_items i WHERE i.playlistId = p.id) AS itemCount, " +
+        "(SELECT i.artworkUrl FROM user_playlist_items i WHERE i.playlistId = p.id AND i.artworkUrl IS NOT NULL ORDER BY i.position LIMIT 1) AS cover " +
+        "FROM user_playlists p ORDER BY p.updatedAt DESC"
+    )
+    fun observeWithCount(): Flow<List<UserPlaylistWithCount>>
+    @Query("SELECT * FROM user_playlists WHERE id = :id")
+    fun observePlaylist(id: Long): Flow<UserPlaylistEntity?>
+    @Query("SELECT * FROM user_playlist_items WHERE playlistId = :id ORDER BY position")
+    fun observeItems(id: Long): Flow<List<UserPlaylistItemEntity>>
+    @Query("SELECT * FROM user_playlist_items WHERE playlistId = :id ORDER BY position")
+    suspend fun getItems(id: Long): List<UserPlaylistItemEntity>
+    @Query("SELECT MAX(position) FROM user_playlist_items WHERE playlistId = :id")
+    suspend fun maxPosition(id: Long): Int?
+    @Insert suspend fun insertPlaylist(p: UserPlaylistEntity): Long
+    @Insert suspend fun insertItems(items: List<UserPlaylistItemEntity>)
+    @Query("UPDATE user_playlists SET name = :name, updatedAt = :t WHERE id = :id")
+    suspend fun rename(id: Long, name: String, t: Long)
+    @Query("UPDATE user_playlists SET updatedAt = :t WHERE id = :id")
+    suspend fun touch(id: Long, t: Long)
+    @Query("UPDATE user_playlist_items SET position = :pos WHERE id = :id")
+    suspend fun setPosition(id: Long, pos: Int)
+    @Query("DELETE FROM user_playlist_items WHERE id = :id")
+    suspend fun deleteItem(id: Long)
+    @Query("DELETE FROM user_playlist_items WHERE playlistId = :id")
+    suspend fun deleteItemsOf(id: Long)
+    @Query("DELETE FROM user_playlists WHERE id = :id")
+    suspend fun deletePlaylist(id: Long)
 }

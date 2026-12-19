@@ -13,8 +13,8 @@ android {
         applicationId = "com.offlinetunes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
         // Your phones (realme C100i, vivo Y61D) are 64-bit ARM. Smaller APK.
         ndk { abiFilters += "arm64-v8a" }
     }

@@ -15,6 +15,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import com.offlinetunes.R
 import com.offlinetunes.data.QualityPreset
 
 @Composable
@@ -27,6 +32,17 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
 
     Scaffold(contentWindowInsets = noInsets, topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painterResource(R.drawable.dhak_logo), "Dhakmusic logo",
+                    Modifier.size(64.dp).clip(CircleShape)
+                )
+                Column(Modifier.padding(start = 16.dp)) {
+                    Text("Dhakmusic", style = MaterialTheme.typography.titleLarge)
+                    Text("Your music, offline. Version 2.0", style = MaterialTheme.typography.bodySmall)
+                }
+            }
 
             Section("Automatic sync")
             Column(Modifier.padding(horizontal = 16.dp)) {

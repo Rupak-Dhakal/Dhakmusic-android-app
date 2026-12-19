@@ -1,6 +1,5 @@
 package com.offlinetunes.ui
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -12,8 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -21,16 +20,33 @@ import com.offlinetunes.data.db.DownloadStatus
 
 val noInsets = WindowInsets(0, 0, 0, 0)
 
+private val DhakDark = darkColorScheme(
+    primary = Color(0xFFFF8A4C), onPrimary = Color(0xFF3B1300),
+    primaryContainer = Color(0xFF7A2E0A), onPrimaryContainer = Color(0xFFFFDBC8),
+    secondary = Color(0xFFE6BEA9), onSecondary = Color(0xFF442A1C),
+    secondaryContainer = Color(0xFF5D4031), onSecondaryContainer = Color(0xFFFFDBC8),
+    tertiary = Color(0xFFD9C58B), onTertiary = Color(0xFF3A2F04),
+    tertiaryContainer = Color(0xFF53461A), onTertiaryContainer = Color(0xFFF6E1A4),
+    background = Color(0xFF14100E), onBackground = Color(0xFFEDE0DA),
+    surface = Color(0xFF14100E), onSurface = Color(0xFFEDE0DA),
+    surfaceVariant = Color(0xFF52443C), onSurfaceVariant = Color(0xFFD7C2B8)
+)
+
+private val DhakLight = lightColorScheme(
+    primary = Color(0xFFB4440F), onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFDBC8), onPrimaryContainer = Color(0xFF380D00),
+    secondary = Color(0xFF765848), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFFDBC8), onSecondaryContainer = Color(0xFF2B160A),
+    tertiary = Color(0xFF6C5D2F), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFF6E1A4), onTertiaryContainer = Color(0xFF231B00),
+    background = Color(0xFFFFFBFF), onBackground = Color(0xFF201A17),
+    surface = Color(0xFFFFFBFF), onSurface = Color(0xFF201A17),
+    surfaceVariant = Color(0xFFF4DED4), onSurfaceVariant = Color(0xFF52443C)
+)
+
 @Composable
-fun OfflineTunesTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val ctx = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
-    }
-    MaterialTheme(colorScheme = scheme, content = content)
+fun DhakmusicTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DhakDark else DhakLight, content = content)
 }
 
 fun fmtDuration(ms: Long): String {
