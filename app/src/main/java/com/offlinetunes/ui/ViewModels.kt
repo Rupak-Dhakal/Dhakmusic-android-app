@@ -1,0 +1,169 @@
+package com.offlinetunes.ui
+
+import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.offlinetunes.data.AppSettings
+import com.offlinetunes.data.QualityPreset
+import com.offlinetunes.data.SettingsRepository
+import com.offlinetunes.data.SyncProgress
+import com.offlinetunes.data.SyncRepository
+import com.offlinetunes.data.db.*
+import com.offlinetunes.data.ytdlp.YtDlpEngine
+import com.offlinetunes.playback.PlayerConnection
+import com.offlinetunes.sync.SyncScheduler
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.inject.Inject
+
+private fun <T> Flow<T>.state(scope: kotlinx.coroutines.CoroutineScope, initial: T) =
+    stateIn(scope, SharingStarted.WhileSubscribed(5000), initial)
+
+@HiltViewModel
+class PlayerViewModel @Inject constructor(private val player: PlayerConnection) : ViewModel() {
+    val ui = player.state
+    fun toggle() = player.togglePlay()
+    fun next() = player.next()
+    fun previous() = player.previous()
+    fun seekTo(ms: Long) = player.seekTo(ms)
+    fun setSpeed(s: Float) = player.setSpeed(s)
+    fun toggleShuffle() = player.toggleShuffle()
+    fun cycleRepeat() = player.cycleRepeat()
+}
+
+@HiltViewModel
+class LibraryViewModel @Inject constructor(
+    private val repo: SyncRepository,
+    playlistDao: PlaylistDao,
+    private val scheduler: SyncScheduler
+) : ViewModel() {
+    val playlists = playlistDao.observeAll().state(viewModelScope, emptyList())
+    val progress: StateFlow<SyncProgress?> = repo.progress
+    val adding = MutableStateFlow(false)
+    val error = MutableStateFlow<String?>(null)
+
+    fun add(url: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            adding.value = true; error.value = null
+            try {
+                val id = repo.addPlaylist(url)
+                scheduler.syncNow(id)               // start downloading right away
+            } catch (e: Exception) {
+                error.value = e.message ?: "Could not read that playlist"
+            } finally { adding.value = false }
+        }
+    }
+    fun remove(id: String, deleteFiles: Boolean) { viewModelScope.launch { repo.removePlaylist(id, deleteFiles) } }
+    fun syncNow() = scheduler.syncNow()
+    fun clearError() { error.value = null }
+}
+
+@HiltViewModel
+class PlaylistViewModel @Inject constructor(
+    savedState: SavedStateHandle,
+    private val trackDao: TrackDao,
+    playlistDao: PlaylistDao,
+    private val player: PlayerConnection,
+    private val scheduler: SyncScheduler,
+    private val engine: YtDlpEngine
+) : ViewModel() {
+    private val playlistId: String = checkNotNull(savedState["id"])
+    val playlist = playlistDao.observeAll().map { l -> l.firstOrNull { it.id == playlistId } }.state(viewModelScope, null)
+    val tracks = trackDao.observeByPlaylist(playlistId).state(viewModelScope, emptyList())
+    val playingId = player.state.map { it.mediaId }.state(viewModelScope, null)
+
+    private fun playable() = tracks.value.filter { it.status == DownloadStatus.DOWNLOADED && it.localUri != null }
+
+    fun play(t: TrackEntity) = player.play(playable(), t, false)
+    fun playAll(shuffle: Boolean) = player.play(playable(), null, shuffle)
+    fun syncNow() = scheduler.syncNow(playlistId)
+    fun retry(t: TrackEntity) {
+        viewModelScope.launch {
+            trackDao.setStatus(t.id, playlistId, DownloadStatus.PENDING)
+            scheduler.syncNow(playlistId)
+        }
+    }
+    /** Removes the file and entry. It comes back on the next sync if it's still in the YouTube playlist. */
+    fun delete(t: TrackEntity) {
+        viewModelScope.launch {
+            trackDao.delete(t.id, playlistId)
+            if (trackDao.getById(t.id) == null) t.localUri?.let { engine.deleteFile(it) }
+        }
+    }
+}
+
+@HiltViewModel
+class DownloadsViewModel @Inject constructor(
+    private val trackDao: TrackDao,
+    repo: SyncRepository,
+    private val scheduler: SyncScheduler
+) : ViewModel() {
+    val progress: StateFlow<SyncProgress?> = repo.progress
+    val queue = trackDao.observeAll()
+        .map { l -> l.filter { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.FAILED } }
+        .state(viewModelScope, emptyList())
+    fun syncNow() = scheduler.syncNow()
+    fun cancel() = scheduler.cancelSync()
+    fun retryFailed() { viewModelScope.launch { trackDao.resetFailed(); scheduler.syncNow() } }
+}
+
+@HiltViewModel
+class SettingsViewModel @Inject constructor(
+    private val settingsRepo: SettingsRepository,
+    private val engine: YtDlpEngine,
+    private val trackDao: TrackDao,
+    private val jobDao: DownloadJobDao,
+    private val repo: SyncRepository
+) : ViewModel() {
+    val settings: StateFlow<AppSettings> = settingsRepo.flow
+    val version = MutableStateFlow("…")
+    val updating = MutableStateFlow(false)
+    val message = MutableStateFlow<String?>(null)
+    val storageBytes = MutableStateFlow(0L)
+
+    init {
+        viewModelScope.launch {
+            engine.ensureInit()
+            version.value = withContext(Dispatchers.IO) { engine.version() }
+            refreshStorage()
+        }
+    }
+
+    fun update(block: (AppSettings) -> AppSettings) = settingsRepo.update(block)
+
+    fun updateYtDlp() {
+        viewModelScope.launch {
+            updating.value = true
+            message.value = engine.updateYtDlp()
+            version.value = withContext(Dispatchers.IO) { engine.version() }
+            updating.value = false
+        }
+    }
+
+    fun refreshStorage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            storageBytes.value = engine.outputDir(QualityPreset.AUDIO_M4A).listFiles()?.sumOf { it.length() } ?: 0L
+        }
+    }
+
+    /** Deletes half-finished downloads and files that no track points to. */
+    fun cleanUp() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (repo.progress.value != null) { message.value = "A sync is running. Try again when it finishes."; return@launch }
+            val keep = trackDao.getAll().mapNotNull { it.localUri?.let { u -> Uri.parse(u).path } }.toSet()
+            var freed = 0L
+            engine.outputDir(QualityPreset.AUDIO_M4A).listFiles()?.forEach { f ->
+                if (f.absolutePath !in keep) { freed += f.length(); f.delete() }
+            }
+            jobDao.clearFinished()
+            message.value = "Freed %.1f MB".format(freed / 1_048_576.0)
+            refreshStorage()
+        }
+    }
+}
