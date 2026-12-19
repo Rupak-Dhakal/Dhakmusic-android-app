@@ -27,8 +27,7 @@ class SyncScheduler @Inject constructor(
     /** Re-applies the schedule at startup and every time a sync-related setting changes. */
     fun observeSettings(scope: CoroutineScope) {
         scope.launch {
-            settings.flow.distinctUntilChanged().collect { schedulePeriodic(it) }
-        }
+settings.flow.collect { schedulePeriodic(it) }        }
     }
 
     fun schedulePeriodic(s: AppSettings = settings.flow.value) {
