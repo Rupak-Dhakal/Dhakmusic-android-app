@@ -1,35 +1,20 @@
 # Dhakmusic
-
-Offline YouTube-playlist music player + your own local files, with a proper queue.
-
-## Build the APK on GitHub
-1. Create a new GitHub repository and upload everything in this folder (keep the `.github` folder).
-2. Open the **Actions** tab -> **Build Dhakmusic APK** (it also runs on every push).
-3. When the run is green, open it and download **Dhakmusic-debug-apk** under *Artifacts*. Unzip, install the `.apk`.
-
-If the build fails, open the failed step, copy the red error lines and send them to Claude.
-
-## What's new in 2.3
-- Settings -> YouTube sign-in: import a cookies.txt so age-restricted / sign-in-only songs can download.
-
-## What's new in 2.1 (bug fixes)
-- Songs that work in YouTube Music but showed "unavailable": the app now really tries them (YouTube Music address + other player clients) and shows the exact reason on the song if it still fails.
-- Songs download strictly in order; a network blip retries the same song up to 3 times instead of skipping it.
-- Sync Now no longer silently does nothing when another sync is still running.
-- Deleted songs (including unavailable ones) stay deleted on automatic syncs. A manual sync asks: bring them back or keep deleted.
-- Playlist screen: "Remove N unavailable" button.
-- Sync notification no longer overwrites the music-player notification (they shared notification id 1001).
-- Database upgraded v2 -> v3 automatically.
-
-## What's new in 2.0
-- Renamed to **Dhakmusic**, new launcher icon + in-app logo.
-- **Queue screen** (Now Playing -> queue icon): tap to jump, move up/down, remove, play next, shuffle up-next, clear, **save queue as playlist**.
-- **⋮ menu on every song**: Play next, Add to queue, Add to playlist.
-- **Local files**: add a folder (imported recursively, rescan to pick up new songs) or pick individual files. Tags and cover art are read from the files.
-- **My playlists**: mixed playlists (YouTube downloads + local files), rename, reorder, delete.
-- Playback keeps going if one file is missing/unreadable.
-- Database upgraded v1 -> v2 automatically (your playlists and downloads are kept).
-
-## Notes
-- The app id is unchanged (`com.offlinetunes`), so this installs over your old version and keeps your data.
-- Folder import uses Android's file picker, so no storage permission is needed.
+This app is basically youtube music premium without paying . sorry it is more it also has the feature for local files/folders . install it and there is no need for any other app.
+# features:
+1. youtube music offline play at best quality
+2. background play
+3. syncs your youtube music playlists automatically . so give it the playlist and forget it 
+4. really good music player ui . trust me you'll love it 
+5. supports local music too 
+6. you can make playlists using local+youtube or any music inside the app and play it 
+7. design is so intuitive that any person can use it 
+8. seamless queue integration , queue memory brings back the queue even after you close the app and open.
+# things to know
+1.update the yt-dlp from the settings tab if your dowloads fail many times .
+2.please don't add cookies to the app yet because it'll ruin your app even after removing the cookie . this will be fixed soon.
+# at last 
+this app was built using the help of claude ai . help is a understatement here but me (Rupak Dhakal) also dedicated a good amount of my working hours debugging , testing , editing/changing some snippts of code , commiting to github , also mainly prompting and doing many other jobs while making this app . also my knowledge about yt-dlp , apks etc made this project feasible . 
+the reason behind this app is simple . i bought a new phone , it had the premium features for youtube premium for like a month, and after a month, it betrayed me. all downloaded songs , background play etc was gone . that thing got me pissed off , so i made this app .
+# who am I 
+i am Rupak Dhakal . i am a 17 yr old B.sc. physics student from Morang,Nepal . if you want to contact, email me at **1rupak1dhakal@gmail.com** . 
+**If this app saved your money or time you can help me (email me i'll give the details )**
