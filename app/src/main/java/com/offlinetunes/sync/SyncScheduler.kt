@@ -6,7 +6,6 @@ import com.offlinetunes.data.AppSettings
 import com.offlinetunes.data.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -22,12 +21,12 @@ class SyncScheduler @Inject constructor(
     companion object {
         const val PERIODIC = "periodic_sync"
         const val NOW = "sync_now"
+        const val CONT = "sync_continue"
     }
 
-    /** Re-applies the schedule at startup and every time a sync-related setting changes. */
+    /** Re-applies the schedule at startup and whenever settings change (StateFlow is already distinct). */
     fun observeSettings(scope: CoroutineScope) {
-        scope.launch {
-settings.flow.collect { schedulePeriodic(it) }        }
+        scope.launch { settings.flow.collect { schedulePeriodic(it) } }
     }
 
     fun schedulePeriodic(s: AppSettings = settings.flow.value) {
@@ -44,9 +43,8 @@ settings.flow.collect { schedulePeriodic(it) }        }
         wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 
-    /** "Sync Now" button. Pass a playlistId to sync just one playlist. Ignores the Wi-Fi-only rule on purpose. */
-    fun syncNow(playlistId: String? = null) {
-        val req = OneTimeWorkRequestBuilder<PlaylistSyncWorker>()
+    private fun oneTime(playlistId: String?): OneTimeWorkRequest =
+        OneTimeWorkRequestBuilder<PlaylistSyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
@@ -54,12 +52,25 @@ settings.flow.collect { schedulePeriodic(it) }        }
                 if (playlistId != null) setInputData(workDataOf(PlaylistSyncWorker.KEY_PLAYLIST to playlistId))
             }
             .build()
-        wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+
+    /**
+     * "Sync Now". REPLACE (not append): if an older run is stuck, it is cancelled (its yt-dlp process
+     * is killed) and a fresh one starts, so refreshing always works.
+     */
+    fun syncNow(playlistId: String? = null) {
+        wm.cancelUniqueWork(CONT)
+        wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, oneTime(playlistId))
+    }
+
+    /** Used by the worker itself when its time budget runs out: keep going in a new job. */
+    fun continueSync() {
+        wm.enqueueUniqueWork(CONT, ExistingWorkPolicy.APPEND_OR_REPLACE, oneTime(null))
     }
 
     fun cancelSync() {
         wm.cancelUniqueWork(NOW)
+        wm.cancelUniqueWork(CONT)
         wm.cancelUniqueWork(PERIODIC)
-        schedulePeriodic()   // cancel the running job, keep the schedule
+        schedulePeriodic()   // stops a running periodic job but keeps the schedule
     }
 }

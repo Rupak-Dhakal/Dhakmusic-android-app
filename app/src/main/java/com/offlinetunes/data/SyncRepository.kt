@@ -1,6 +1,8 @@
 package com.offlinetunes.data
 
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import com.offlinetunes.data.db.*
 import com.offlinetunes.data.ytdlp.*
 import kotlinx.coroutines.CancellationException
@@ -11,17 +13,22 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
-enum class SyncOutcome { DONE, RETRY }
+/** DONE = finished. RETRY = network/rate-limit, try again with backoff. PARTIAL = time budget used up, more to do. */
+enum class SyncOutcome { DONE, RETRY, PARTIAL }
 
 data class SyncProgress(
     val playlist: String, val trackTitle: String,
     val trackPercent: Int, val done: Int, val total: Int
 )
+
+private const val TAG = "OfflineTunes"
 
 @Singleton
 class SyncRepository @Inject constructor(
@@ -35,7 +42,9 @@ class SyncRepository @Inject constructor(
     val progress: StateFlow<SyncProgress?> = _progress.asStateFlow()
     fun clearProgress() { _progress.value = null }
 
-    /** Paste-a-URL flow. Throws EngineException if the URL can't be read. */
+    /** Only one sync may run at a time (two yt-dlp runs on the same track corrupt each other). */
+    private val syncLock = Mutex()
+
     suspend fun addPlaylist(url: String): String {
         val remote = engine.fetchPlaylist(url.trim())
         playlistDao.upsert(PlaylistEntity(remote.id, url.trim(), remote.title, remote.thumbnail, remote.items.size))
@@ -48,23 +57,39 @@ class SyncRepository @Inject constructor(
         trackDao.deleteByPlaylist(id)
         playlistDao.delete(id)
         if (deleteFiles) old.forEach { t ->
-            // keep the file if the same video is still in another playlist
             if (trackDao.getById(t.id) == null) t.localUri?.let { engine.deleteFile(it) }
         }
     }
 
-    suspend fun syncAll(): SyncOutcome {
-        jobDao.clearFinished()
-        for (p in playlistDao.getAll()) {
-            if (syncPlaylist(p) == SyncOutcome.RETRY) return SyncOutcome.RETRY  // stop hammering on rate limit / no network
+    /**
+     * Syncs everything (or one playlist). Stops after [budgetMs] and reports PARTIAL so the worker can
+     * continue in a fresh job (Android kills background jobs after ~10 minutes).
+     */
+    suspend fun sync(only: String? = null, budgetMs: Long = 8 * 60_000L): SyncOutcome {
+        // A cancelled previous run may still be unwinding: wait briefly for the lock instead of giving up.
+        withTimeoutOrNull(20_000) { syncLock.lock(); true } ?: return SyncOutcome.DONE
+        try {
+            val deadline = SystemClock.elapsedRealtime() + budgetMs
+            engine.autoUpdateIfStale()
+            jobDao.pruneBefore(System.currentTimeMillis() - 7 * 24 * 3600_000L)
+            jobDao.clearFinished()
+
+            val list = if (only != null) listOfNotNull(playlistDao.get(only)) else playlistDao.getAll()
+            var partial = false
+            for (p in list) {
+                when (syncPlaylist(p, deadline)) {
+                    SyncOutcome.RETRY -> return SyncOutcome.RETRY
+                    SyncOutcome.PARTIAL -> { partial = true; break }
+                    SyncOutcome.DONE -> {}
+                }
+            }
+            return if (partial) SyncOutcome.PARTIAL else SyncOutcome.DONE
+        } finally {
+            syncLock.unlock()
         }
-        return SyncOutcome.DONE
     }
 
-    suspend fun syncPlaylistById(id: String): SyncOutcome =
-        playlistDao.get(id)?.let { syncPlaylist(it) } ?: SyncOutcome.DONE
-
-    private suspend fun syncPlaylist(p: PlaylistEntity): SyncOutcome {
+    private suspend fun syncPlaylist(p: PlaylistEntity, deadline: Long): SyncOutcome {
         try {
             val remote = engine.fetchPlaylist(p.url)
             applyDiff(remote)
@@ -72,17 +97,18 @@ class SyncRepository @Inject constructor(
                 p.copy(title = remote.title, thumbnailUrl = remote.thumbnail ?: p.thumbnailUrl, trackCount = remote.items.size)
             )
         } catch (e: EngineException) {
+            Log.w(TAG, "fetch ${p.url}: ${e.kind} ${e.message}")
             if (e.kind == Kind.NETWORK || e.kind == Kind.RATE_LIMIT) return SyncOutcome.RETRY
-            // Playlist itself private/deleted/odd: keep what we have, still download pending items.
+            // Odd/private playlist: keep what we have and still download pending items.
         }
-        val outcome = downloadPending(p)
+        val outcome = downloadPending(p, deadline)
         if (outcome == SyncOutcome.DONE) {
             playlistDao.get(p.id)?.let { playlistDao.upsert(it.copy(lastSyncedAt = System.currentTimeMillis())) }
         }
         return outcome
     }
 
-    /** new -> PENDING, already have -> untouched, removed -> dropped (but downloaded files are kept). */
+    /** new -> PENDING, have it -> untouched, removed -> dropped (downloaded files are kept). */
     private suspend fun applyDiff(remote: RemotePlaylist) {
         val pid = remote.id
         val local = trackDao.getByPlaylist(pid).associateBy { it.id }
@@ -103,8 +129,8 @@ class SyncRepository @Inject constructor(
                     old.status == DownloadStatus.DOWNLOADED && fileOk -> DownloadStatus.DOWNLOADED
                     !r.available -> DownloadStatus.UNAVAILABLE
                     old.status == DownloadStatus.DOWNLOADED -> DownloadStatus.PENDING   // file went missing
-                    old.status == DownloadStatus.UNAVAILABLE -> DownloadStatus.PENDING  // came back
-                    old.status == DownloadStatus.DOWNLOADING -> DownloadStatus.PENDING  // stale after crash
+                    old.status == DownloadStatus.UNAVAILABLE -> DownloadStatus.PENDING  // playlist says it's there: retry
+                    old.status == DownloadStatus.DOWNLOADING -> DownloadStatus.PENDING  // stale after crash/kill
                     else -> old.status
                 }
                 old.copy(
@@ -121,15 +147,18 @@ class SyncRepository @Inject constructor(
         if (gone.isNotEmpty()) trackDao.deleteByIds(pid, gone)
     }
 
-    private suspend fun downloadPending(p: PlaylistEntity): SyncOutcome {
+    private suspend fun downloadPending(p: PlaylistEntity, deadline: Long): SyncOutcome {
         val quality = settings.flow.value.quality
         val todo = trackDao.getByPlaylist(p.id)
-            .filter { it.status in setOf(DownloadStatus.PENDING, DownloadStatus.FAILED, DownloadStatus.DOWNLOADING) }
+            .filter { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.FAILED || it.status == DownloadStatus.DOWNLOADING }
             .sortedBy { it.position }
         var done = 0
+        var consecutiveRetries = 0
 
         for (t in todo) {
             currentCoroutineContext().ensureActive()
+            if (SystemClock.elapsedRealtime() > deadline) return SyncOutcome.PARTIAL
+
             trackDao.setStatus(t.id, p.id, DownloadStatus.DOWNLOADING)
             val jobId = jobDao.insert(DownloadJobEntity(trackId = t.id, playlistId = p.id, state = JobState.RUNNING))
             _progress.value = SyncProgress(p.title, t.title, 0, done, todo.size)
@@ -140,6 +169,7 @@ class SyncRepository @Inject constructor(
                 }
                 when (res) {
                     is DownloadResult.Success -> {
+                        consecutiveRetries = 0
                         trackDao.setStatus(t.id, p.id, DownloadStatus.DOWNLOADED, Uri.fromFile(res.file).toString())
                         finishJob(jobId, t.id, p.id, JobState.DONE, 100, null)
                     }
@@ -152,9 +182,13 @@ class SyncRepository @Inject constructor(
                         finishJob(jobId, t.id, p.id, JobState.FAILED, 0, res.message)
                     }
                     is DownloadResult.Retry -> {
+                        // Leave it queued. One bad track/blip must not stop the whole queue.
                         trackDao.setStatus(t.id, p.id, DownloadStatus.PENDING)
                         finishJob(jobId, t.id, p.id, JobState.FAILED, 0, res.message)
-                        return SyncOutcome.RETRY    // WorkManager backs off exponentially, then resumes
+                        if (res.kind == Kind.RATE_LIMIT) return SyncOutcome.RETRY
+                        consecutiveRetries++
+                        if (consecutiveRetries >= 3) return SyncOutcome.RETRY
+                        delay(4000)
                     }
                 }
             } catch (e: CancellationException) {
@@ -165,7 +199,7 @@ class SyncRepository @Inject constructor(
                 throw e
             }
             done++
-            delay(1500)   // be polite to avoid rate limits
+            delay(1500)
         }
         return SyncOutcome.DONE
     }

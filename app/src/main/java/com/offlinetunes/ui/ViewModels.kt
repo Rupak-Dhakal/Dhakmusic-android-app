@@ -101,10 +101,15 @@ class PlaylistViewModel @Inject constructor(
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val trackDao: TrackDao,
+    jobDao: DownloadJobDao,
     repo: SyncRepository,
     private val scheduler: SyncScheduler
 ) : ViewModel() {
     val progress: StateFlow<SyncProgress?> = repo.progress
+    /** trackId -> latest error text, so you can see WHY something failed. */
+    val errors = jobDao.observeAll()
+        .map { jobs -> jobs.asReversed().filter { it.state == JobState.FAILED && it.error != null }.associate { it.trackId to it.error!! } }
+        .state(viewModelScope, emptyMap())
     val queue = trackDao.observeAll()
         .map { l -> l.filter { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.FAILED } }
         .state(viewModelScope, emptyList())

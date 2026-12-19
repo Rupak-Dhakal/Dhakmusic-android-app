@@ -51,4 +51,6 @@ interface DownloadJobDao {
     @Update suspend fun update(job: DownloadJobEntity)
     @Query("DELETE FROM download_jobs WHERE state IN ('DONE','CANCELLED')")
     suspend fun clearFinished()
+    @Query("DELETE FROM download_jobs WHERE updatedAt < :before")
+    suspend fun pruneBefore(before: Long)
 }

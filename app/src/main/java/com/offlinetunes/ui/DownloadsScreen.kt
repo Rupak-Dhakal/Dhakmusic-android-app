@@ -22,6 +22,7 @@ fun DownloadsScreen(vm: DownloadsViewModel = hiltViewModel()) {
     val queue by vm.queue.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val failed = queue.count { it.status == DownloadStatus.FAILED }
+    val errors by vm.errors.collectAsStateWithLifecycle()
 
     Scaffold(
         contentWindowInsets = noInsets,
@@ -62,11 +63,18 @@ fun DownloadsScreen(vm: DownloadsViewModel = hiltViewModel()) {
                     leadingContent = { Thumb(t.thumbnailUrl, 44.dp) },
                     headlineContent = { Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusBadge(t.status)
-                            val p = progress
-                            if (t.status == DownloadStatus.DOWNLOADING && p != null && p.trackTitle == t.title)
-                                Text("${p.trackPercent}%", style = MaterialTheme.typography.bodySmall)
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StatusBadge(t.status)
+                                val p = progress
+                                if (t.status == DownloadStatus.DOWNLOADING && p != null && p.trackTitle == t.title)
+                                    Text("${p.trackPercent}%", style = MaterialTheme.typography.bodySmall)
+                            }
+                            errors[t.id]?.let {
+                                if (t.status != DownloadStatus.DOWNLOADING)
+                                    Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 )

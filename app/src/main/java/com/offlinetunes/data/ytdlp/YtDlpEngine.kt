@@ -3,6 +3,8 @@ package com.offlinetunes.data.ytdlp
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
+import android.util.Log
 import com.offlinetunes.data.QualityPreset
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -17,10 +19,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.concurrent.thread
-import kotlin.coroutines.resume
+
+private const val TAG = "OfflineTunes"
 
 data class RemoteItem(
     val id: String, val title: String, val uploader: String?,
@@ -28,15 +33,17 @@ data class RemoteItem(
 )
 data class RemotePlaylist(val id: String, val title: String, val thumbnail: String?, val items: List<RemoteItem>)
 
-enum class Kind { NETWORK, RATE_LIMIT, UNAVAILABLE, OTHER }
+enum class Kind { NETWORK, RATE_LIMIT, UNAVAILABLE, FORMAT, OTHER }
 class EngineException(val kind: Kind, message: String) : Exception(message)
 
 sealed class DownloadResult {
     data class Success(val file: File) : DownloadResult()
-    data class Unavailable(val message: String) : DownloadResult()   // deleted / private / blocked
-    data class Retry(val kind: Kind, val message: String) : DownloadResult() // network drop / rate limit
-    data class Failed(val message: String) : DownloadResult()
+    data class Unavailable(val message: String) : DownloadResult()           // truly gone / private / blocked
+    data class Retry(val kind: Kind, val message: String) : DownloadResult() // network drop / rate limit / stall
+    data class Failed(val message: String) : DownloadResult()                // other yt-dlp error
 }
+
+private data class Attempt(val format: String, val extractAudio: Boolean)
 
 @Singleton
 class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Context) {
@@ -44,8 +51,8 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
     private val mutex = Mutex()
     @Volatile private var ready = false
     val initError = MutableStateFlow<String?>(null)
+    private val prefs = app.getSharedPreferences("ytdlp", Context.MODE_PRIVATE)
 
-    /** Safe to call many times. Returns true when yt-dlp + FFmpeg are ready. */
     suspend fun ensureInit(): Boolean = mutex.withLock {
         if (ready) return true
         withContext(Dispatchers.IO) {
@@ -56,42 +63,100 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
                 initError.value = null
             } catch (e: Exception) {
                 initError.value = e.message ?: "init failed"
+                Log.w(TAG, "yt-dlp init failed", e)
             }
         }
         ready
     }
 
-    /** For the Settings screen "Update yt-dlp" button. Returns a message to show. */
-    suspend fun updateYtDlp(): String = withContext(Dispatchers.IO) {
-        if (!ensureInit()) return@withContext "yt-dlp not ready: ${initError.value}"
-        try {
-            val status = YoutubeDL.getInstance().updateYoutubeDL(app)
-            "Update result: ${status?.name ?: "unknown"} (version ${version()})"
-        } catch (e: Exception) {
-            "Update failed: ${e.message}"
+    // ---------- Updating ----------
+
+    /** Settings "Update yt-dlp" button. */
+    suspend fun updateYtDlp(): String {
+        if (!ensureInit()) return "yt-dlp not ready: ${initError.value}"
+        val pid = "update-${System.nanoTime()}"
+        val msg = runProcess<String>(pid, 150_000, 150_000, { "Update timed out (check your internet)" }) {
+            try {
+                val st = YoutubeDL.getInstance().updateYoutubeDL(app)
+                "Update result: ${st?.name ?: "unknown"}"
+            } catch (e: Exception) {
+                "Update failed: ${e.message?.take(200)}"
+            }
         }
+        return "$msg (version ${withContext(Dispatchers.IO) { version() }})"
+    }
+
+    /** Called at the start of every sync: YouTube changes break old extractors, so stay fresh (max once per 6h). */
+    suspend fun autoUpdateIfStale() {
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("lastUpdate", 0) < 6 * 3600_000L) return
+        prefs.edit().putLong("lastUpdate", now).apply()
+        Log.i(TAG, "auto-update: " + updateYtDlp())
     }
 
     fun version(): String = try { YoutubeDL.getInstance().version(app) ?: "?" } catch (e: Exception) { "?" }
 
+    // ---------- Process helper: never hangs, always killable ----------
+
+    private fun kill(pid: String) { runCatching { YoutubeDL.getInstance().destroyProcessById(pid) } }
+
+    /**
+     * Runs blocking yt-dlp work on its own thread. A watchdog kills the process and resumes the caller
+     * if nothing happens for [stallMs] (see touch()) or the whole thing exceeds [maxMs].
+     * Coroutine cancellation (Cancel button / worker stopped) also kills the process.
+     */
+    private suspend fun <T> runProcess(
+        pid: String, stallMs: Long, maxMs: Long,
+        onTimeout: () -> T, block: (touch: () -> Unit) -> T
+    ): T = suspendCancellableCoroutine { cont ->
+        val done = AtomicBoolean(false)
+        val start = SystemClock.elapsedRealtime()
+        val last = AtomicLong(start)
+        cont.invokeOnCancellation { done.set(true); kill(pid) }
+
+        thread(name = "ytdlp-$pid") {
+            val r = runCatching { block { last.set(SystemClock.elapsedRealtime()) } }
+            if (done.compareAndSet(false, true)) cont.resumeWith(r)
+        }
+        thread(name = "ytdlp-wd-$pid", isDaemon = true) {
+            while (!done.get()) {
+                try { Thread.sleep(5_000) } catch (e: InterruptedException) { return@thread }
+                val now = SystemClock.elapsedRealtime()
+                if (now - last.get() > stallMs || now - start > maxMs) {
+                    if (done.compareAndSet(false, true)) {
+                        Log.w(TAG, "watchdog killing $pid (stalled or too slow)")
+                        kill(pid)
+                        cont.resumeWith(Result.success(onTimeout()))
+                    }
+                    return@thread
+                }
+            }
+        }
+    }
+
     // ---------- Playlist parsing ----------
 
-    suspend fun fetchPlaylist(url: String): RemotePlaylist = withContext(Dispatchers.IO) {
+    suspend fun fetchPlaylist(url: String): RemotePlaylist {
         if (!ensureInit()) throw EngineException(Kind.OTHER, "yt-dlp not ready: ${initError.value}")
-        val req = YoutubeDLRequest(url).apply {
-            addOption("--flat-playlist")
-            addOption("-J")
-            addOption("--ignore-errors")
-            addOption("--no-warnings")
-            addOption("--socket-timeout", "30")
-            addOption("--retries", "3")
+        val pid = "fetch-${System.nanoTime()}"
+        val out: String? = runProcess<String?>(pid, 240_000, 240_000, { null }) {
+            val req = YoutubeDLRequest(url).apply {
+                addOption("--flat-playlist")
+                addOption("-J")
+                addOption("--ignore-errors")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "30")
+                addOption("--retries", "3")
+            }
+            try {
+                YoutubeDL.getInstance().execute(req, pid, null).out
+            } catch (e: YoutubeDLException) {
+                Log.w(TAG, "playlist fetch failed: ${e.message?.take(2000)}")
+                throw EngineException(classify(e.message), shortError(e.message))
+            }
         }
-        val out = try {
-            YoutubeDL.getInstance().execute(req).out
-        } catch (e: YoutubeDLException) {
-            throw EngineException(classify(e.message), e.message.orEmpty().take(300))
-        }
-        try { parse(out) } catch (e: Exception) {
+        if (out == null) throw EngineException(Kind.NETWORK, "Timed out reading the playlist")
+        return try { parse(out) } catch (e: Exception) {
             throw EngineException(Kind.OTHER, "Could not read playlist: ${e.message}")
         }
     }
@@ -105,11 +170,10 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
         val bad = setOf("private", "needs_auth", "subscriber_only", "premium_only")
         val items = ArrayList<RemoteItem>()
         for (i in 0 until entries.length()) {
-            val e = entries.optJSONObject(i) ?: continue            // null = hidden/removed entry
+            val e = entries.optJSONObject(i) ?: continue
             val id = e.str("id") ?: continue
             val title = e.str("title") ?: "Video $id"
-            val gone = title == "[Deleted video]" || title == "[Private video]" ||
-                (e.str("availability") in bad)
+            val gone = title == "[Deleted video]" || title == "[Private video]" || (e.str("availability") in bad)
             val thumbs = e.optJSONArray("thumbnails")
             val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.str("url")
                 ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
@@ -134,10 +198,15 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
         (app.getExternalFilesDir(if (q.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC)
             ?: File(app.filesDir, "media")).apply { mkdirs() }
 
-    /** Finished file is exactly "<id>.<ext>". Partial/intermediate files never match. */
+    private val audioExt = setOf("m4a", "opus", "ogg", "mp3", "aac", "flac", "webm")
+
+    /** A finished audio file is exactly "<id>.<audio ext>". Partial/intermediate files never match. */
     private fun findFile(dir: File, id: String): File? {
-        val re = Regex("^${Regex.escape(id)}\\.[A-Za-z0-9]+$")
-        return dir.listFiles()?.firstOrNull { re.matches(it.name) && it.length() > 0 }
+        val re = Regex("^${Regex.escape(id)}\\.([A-Za-z0-9]+)$")
+        return dir.listFiles()?.firstOrNull {
+            val m = re.matchEntire(it.name)
+            m != null && m.groupValues[1].lowercase() in audioExt && it.length() > 0
+        }
     }
 
     fun deleteFile(uri: String) {
@@ -147,26 +216,36 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
     suspend fun download(id: String, q: QualityPreset, onProgress: (Int) -> Unit): DownloadResult {
         if (!ensureInit()) return DownloadResult.Failed("yt-dlp not ready: ${initError.value}")
         val dir = outputDir(q)
-        findFile(dir, id)?.let { return DownloadResult.Success(it) }   // already have it: skip
+        findFile(dir, id)?.let { return DownloadResult.Success(it) }
 
-        return suspendCancellableCoroutine { cont ->
-            // Cancel button / worker stop -> kill the yt-dlp process.
-            cont.invokeOnCancellation { runCatching { YoutubeDL.getInstance().destroyProcessById(id) } }
-            thread(name = "ytdlp-$id") {
-                val result = try {
-                    runDownload(id, q, dir, onProgress)
-                } catch (e: Throwable) {
-                    DownloadResult.Failed(e.message ?: "unknown error")
-                }
-                if (cont.isActive) cont.resume(result)
+        // 1) your preferred format; 2) fallback: whatever YouTube offers, converted to m4a by FFmpeg.
+        //    (Without a JS runtime YouTube often hides audio-only formats -> "Requested format is not available".)
+        val attempts = listOf(Attempt(q.format, false), Attempt("bestaudio/best", true))
+        var last: DownloadResult = DownloadResult.Failed("no attempt made")
+        for (a in attempts) {
+            val pid = "dl-$id-${System.nanoTime()}"        // unique, so a stuck earlier process can't block us
+            val r = runProcess<DownloadResult>(
+                pid, stallMs = 180_000, maxMs = 20 * 60_000L,
+                onTimeout = { DownloadResult.Retry(Kind.NETWORK, "Stalled: no progress for 3 minutes") }
+            ) { touch -> runDownload(pid, id, a, dir, onProgress, touch) }
+            when (r) {
+                is DownloadResult.Failed -> last = r      // try the next fallback
+                else -> return r
             }
         }
+        return last
     }
 
-    private fun runDownload(id: String, q: QualityPreset, dir: File, onProgress: (Int) -> Unit): DownloadResult {
+    private fun runDownload(
+        pid: String, id: String, a: Attempt, dir: File, onProgress: (Int) -> Unit, touch: () -> Unit
+    ): DownloadResult {
         val req = YoutubeDLRequest("https://www.youtube.com/watch?v=$id").apply {
-            addOption("-f", q.format)
-            if (q.isVideo) addOption("--merge-output-format", "mp4")
+            addOption("-f", a.format)
+            if (a.extractAudio) {
+                addOption("-x")
+                addOption("--audio-format", "m4a")
+                addOption("--audio-quality", "0")
+            }
             addOption("-o", "${dir.absolutePath}/%(id)s.%(ext)s")   // video-ID filenames
             addOption("--no-playlist")
             addOption("--continue")
@@ -178,32 +257,46 @@ class YtDlpEngine @Inject constructor(@ApplicationContext private val app: Conte
             addOption("--socket-timeout", "30")
         }
         return try {
-            YoutubeDL.getInstance().execute(req, id, { p, _, _ -> onProgress(p.toInt().coerceIn(0, 100)) })
+            YoutubeDL.getInstance().execute(req, pid, { p, _, _ ->
+                touch()
+                onProgress(p.toInt().coerceIn(0, 100))
+            })
             findFile(dir, id)?.let { DownloadResult.Success(it) }
-                ?: DownloadResult.Failed("Finished but file not found")
+                ?: DownloadResult.Failed("Finished but no audio file found")
         } catch (e: YoutubeDLException) {
-            val msg = e.message.orEmpty().take(300)
+            Log.w(TAG, "yt-dlp failed for $id (format ${a.format}): ${e.message?.take(2000)}")
+            val msg = shortError(e.message)
             when (val k = classify(e.message)) {
                 Kind.UNAVAILABLE -> DownloadResult.Unavailable(msg)
                 Kind.NETWORK, Kind.RATE_LIMIT -> DownloadResult.Retry(k, msg)
-                Kind.OTHER -> DownloadResult.Failed(msg)
+                Kind.FORMAT, Kind.OTHER -> DownloadResult.Failed(msg)
             }
         } catch (e: InterruptedException) {
             DownloadResult.Failed("Cancelled")
         }
     }
 
+    /** Last "ERROR" line of yt-dlp's output: short and useful to show in the app. */
+    private fun shortError(raw: String?): String {
+        val lines = raw.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return (lines.lastOrNull { it.contains("ERROR", ignoreCase = true) } ?: lines.lastOrNull() ?: "unknown error").take(220)
+    }
+
     private fun classify(raw: String?): Kind {
         val m = raw.orEmpty().lowercase()
         return when {
+            // Not "unavailable": the video exists, our format choice failed -> fallback attempt handles it.
+            "requested format" in m || "format is not available" in m -> Kind.FORMAT
             "429" in m || "too many requests" in m || "rate limit" in m || "rate-limit" in m ||
                 "not a bot" in m || "confirm you" in m -> Kind.RATE_LIMIT
-            "private video" in m || "video unavailable" in m || "has been removed" in m ||
-                "not available" in m || "members-only" in m || "members only" in m ||
-                "confirm your age" in m || "copyright" in m || "account associated" in m -> Kind.UNAVAILABLE
+            "private video" in m || "video is private" in m || "video unavailable" in m ||
+                "video is unavailable" in m || "has been removed" in m || "is no longer available" in m ||
+                "video is not available" in m || "members-only" in m || "members only" in m ||
+                "join this channel" in m || "confirm your age" in m || "in your country" in m ||
+                "account associated with this video has been terminated" in m -> Kind.UNAVAILABLE
             "unable to download" in m || "timed out" in m || "timeout" in m || "connection" in m ||
                 "network is unreachable" in m || "temporary failure" in m || "name resolution" in m ||
-                "unable to resolve" in m || "ssl" in m || "eof" in m -> Kind.NETWORK
+                "unable to resolve" in m || "ssl" in m || "eof" in m || "unexpected end" in m -> Kind.NETWORK
             else -> Kind.OTHER
         }
     }
